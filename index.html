@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trace Frame Tool (Camera Overlay)</title>
+
+<style>
+/* ===== 全体 ===== */
+body {
+  margin: 0;
+  font-family: sans-serif;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: #000;
+}
+
+/* ===== 操作 ===== */
+#controls {
+  padding: 8px;
+  background: #f5f5f5;
+  flex-shrink: 0;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+/* ===== プレビューエリア ===== */
+#previewWrap {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  background: #000;
+}
+
+/* 背景カメラ */
+#camera {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;        /* 背景は画面いっぱい */
+  z-index: 0;
+}
+
+/* お手本キャンバス */
+#preview {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;      /* 比率維持で最大 */
+  z-index: 1;
+  pointer-events: none;     /* 紙を触れるように */
+}
+
+/* ===== タイムライン ===== */
+#timeline {
+  flex-shrink: 0;
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 8px;
+  background: #ddd;
+}
+
+/* ===== サムネ ===== */
+.thumb {
+  flex: 0 0 auto;
+  text-align: center;
+}
+
+.thumb img {
+  width: 72px;
+  display: block;
+  border: 2px solid transparent;
+  cursor: pointer;
+}
+
+.thumb.active img {
+  border-color: red;
+}
+
+.time {
+  font-size: 11px;
+}
+
+.download {
+  font-size: 11px;
+  color: blue;
+  cursor: pointer;
+}
+</style>
+</head>
+
+<body>
+
+<!-- ===== 操作 ===== -->
+<div id="controls">
+  <input type="file" id="file" accept="video/*">
+  fps
+  <input type="number" id="fps" value="6" min="1" max="30" style="width:60px">
+  <button id="build">生成</button>
+
+  透過
+  <input type="range" id="alpha" min="0.3" max="1" step="0.05" value="0.7">
+</div>
+
+<!-- ===== プレビュー ===== -->
+<div id="previewWrap">
+  <video id="camera" autoplay playsinline muted></video>
+  <canvas id="preview"></canvas>
+</div>
+
+<!-- ===== タイムライン ===== -->
+<div id="timeline"></div>
+
+<video id="video" style="display:none"></video>
+<canvas id="work" style="display:none"></canvas>
+
+<script>
+const fileInput = document.getElementById("file");
+const fpsInput = document.getElementById("fps");
+const buildBtn = document.getElementById("build");
+const alphaInput = document.getElementById("alpha");
+
+const video = document.getElementById("video");
+const camera = document.getElementById("camera");
+
+const work = document.getElementById("work");
+const wctx = work.getContext("2d");
+
+const preview = document.getElementById("preview");
+const pctx = preview.getContext("2d");
+
+const timeline = document.getElementById("timeline");
+
+/* ===== カメラ起動 ===== */
+async function startCamera() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: "environment" },
+      audio: false
+    });
+    camera.srcObject = stream;
+  } catch (e) {
+    console.warn("camera not available", e);
+  }
+}
+startCamera();
+
+/* ===== 動画読み込み ===== */
+fileInput.onchange = e => {
+  const f = e.target.files[0];
+  if (f) video.src = URL.createObjectURL(f);
+};
+
+/* ===== フレーム生成 ===== */
+buildBtn.onclick = async () => {
+  timeline.innerHTML = "";
+
+  const fps = Math.max(1, Number(fpsInput.value) || 6);
+  const step = 1 / fps;
+
+  await video.play();
+  video.pause();
+
+  work.width = preview.width = video.videoWidth;
+  work.height = preview.height = video.videoHeight;
+
+  let time = 0;
+  let index = 0;
+  let activeThumb = null;
+
+  while (time < video.duration) {
+    video.currentTime = time;
+    await new Promise(r => video.onseeked = r);
+
+    wctx.drawImage(video, 0, 0, work.width, work.height);
+    const blob = await new Promise(r => work.toBlob(r));
+    const url = URL.createObjectURL(blob);
+
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+
+    const div = document.createElement("div");
+    div.className = "thumb";
+
+    const label = document.createElement("div");
+    label.className = "time";
+    label.textContent = time.toFixed(2) + "s";
+
+    const dl = document.createElement("div");
+    dl.className = "download";
+    dl.textContent = "DL";
+    dl.onclick = () => download(blob, `frame_${String(index).padStart(4,"0")}.png`);
+
+    img.onclick = () => {
+      if (activeThumb) activeThumb.classList.remove("active");
+      div.classList.add("active");
+      activeThumb = div;
+
+      pctx.clearRect(0, 0, preview.width, preview.height);
+      pctx.globalAlpha = alphaInput.value;
+      pctx.drawImage(img, 0, 0, preview.width, preview.height);
+      pctx.globalAlpha = 1;
+    };
+
+    div.appendChild(img);
+    div.appendChild(label);
+    div.appendChild(dl);
+    timeline.appendChild(div);
+
+    if (index === 0) img.onclick();
+
+    index++;
+    time += step;
+  }
+};
+
+/* ===== ダウンロード ===== */
+function download(blob, filename) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+}
+</script>
+
+</body>
+</html>
